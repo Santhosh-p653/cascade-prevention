@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Timeout Cascade & Circuit Breaker Console</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="container">
+    <!-- Header -->
+    <header class="header">
+      <div class="header-left">
+        <h1 class="title">Timeout Cascade &amp; Circuit Breaker Console</h1>
+        <p class="subtitle">Real-time telemetry, failure shedding, and AI-assisted diagnostics.</p>
+      </div>
+      <div class="header-right">
+        <div id="connection-status" class="status-badge connecting">
+          <span class="status-dot"></span>
+          <span id="connection-text">Connecting...</span>
+        </div>
+        <div class="api-config">
+          <label for="api-base-input">API:</label>
+          <input type="text" id="api-base-input" value="http://localhost:8000" placeholder="http://localhost:8000" />
+        </div>
+      </div>
+    </header>
+
+    <!-- Backend Offline Alert Banner -->
+    <div id="offline-banner" class="alert-banner hidden">
+      <strong>Backend Offline:</strong> Unable to connect to <span id="offline-url">http://localhost:8000</span>. Make sure the backend is running (<code>uvicorn backend.main:app --reload</code>).
+    </div>
+
+    <!-- Circuit Breaker Status Banner -->
+    <section id="breaker-banner" class="breaker-banner state-closed">
+      <div class="breaker-info">
+        <div class="breaker-label">Breaker Status</div>
+        <div id="breaker-title" class="breaker-state-name">CLOSED (Passing Traffic)</div>
+      </div>
+      <div class="breaker-stats">
+        <div>Failure Count: <strong id="breaker-failures">0 / 3</strong></div>
+        <div id="cooldown-container" class="cooldown-badge hidden">
+          Cooldown: <strong id="cooldown-countdown">0.0s remaining</strong>
+        </div>
+      </div>
+    </section>
+
+    <!-- Simulation Controls -->
+    <section class="card controls-card">
+      <div class="card-header">
+        <h2 class="card-title">Traffic Simulation Controls</h2>
+        <span id="sim-spinner" class="spinner hidden"></span>
+      </div>
+      <p class="card-desc">Simulate downstream traffic and observe how the circuit breaker sheds load to prevent timeout cascades.</p>
+      <div class="btn-group">
+        <button id="btn-sim-healthy" class="btn btn-healthy" onclick="triggerSimulation('healthy')">
+          <span class="btn-icon">⚡</span>
+          <span>Send Normal Traffic (20ms)</span>
+        </button>
+        <button id="btn-sim-slow" class="btn btn-slow" onclick="triggerSimulation('slow')">
+          <span class="btn-icon">⏳</span>
+          <span>Inject Slow Request (450ms)</span>
+        </button>
+        <button id="btn-sim-timeout" class="btn btn-timeout" onclick="triggerSimulation('timeout')">
+          <span class="btn-icon">⏱️</span>
+          <span>Trigger Timeout (600ms)</span>
+        </button>
+        <button id="btn-sim-error" class="btn btn-error" onclick="triggerSimulation('error')">
+          <span class="btn-icon">💥</span>
+          <span>Inject 503 HTTP Failure</span>
+        </button>
+      </div>
+    </section>
+
+    <!-- Live Telemetry Metrics -->
+    <section class="metrics-grid">
+      <div class="metric-card" id="card-total-requests">
+        <div class="metric-label">Total Requests</div>
+        <div class="metric-value" id="val-total-requests">0</div>
+      </div>
+      <div class="metric-card" id="card-avg-latency">
+        <div class="metric-label">Average Latency</div>
+        <div class="metric-value" id="val-avg-latency">0 ms</div>
+      </div>
+      <div class="metric-card" id="card-failed-responses">
+        <div class="metric-label">Failed Responses</div>
+        <div class="metric-value" id="val-failed-responses">0</div>
+      </div>
+      <div class="metric-card" id="card-error-rate">
+        <div class="metric-label">Error Rate</div>
+        <div class="metric-value" id="val-error-rate">0%</div>
+      </div>
+    </section>
+
+    <!-- Recent Request Dispatch Log -->
+    <section class="card log-section" id="dispatch-log-section">
+      <h3 class="section-title">Recent Request Dispatch Log</h3>
+      <div id="dispatch-log" class="dispatch-feed">
+        <div class="empty-feed">No requests dispatched yet. Click a simulation button above to generate traffic.</div>
+      </div>
+    </section>
+
+    <!-- Incidents Table -->
+    <section class="card">
+      <h3 class="section-title">Incident Ledger</h3>
+      <div class="table-wrapper">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>Incident ID</th>
+              <th>Service</th>
+              <th>Reason</th>
+              <th>Observed Value</th>
+              <th>Action</th>
+            </tr>
+          </thead>
+          <tbody id="incidents-table-body">
+            <tr>
+              <td colspan="5" class="table-empty">No incidents detected. System healthy.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- AI Diagnostic Report -->
+    <section id="diagnostics-card" class="card diagnostic-card hidden">
+      <div class="card-header">
+        <h3 class="card-title diagnostic-title" id="diag-title">AI Diagnostic Report</h3>
+        <button class="btn-close" onclick="closeDiagnostics()">✕</button>
+      </div>
+      <div class="diagnostic-content">
+        <div class="diagnostic-item">
+          <strong>Hypothesis:</strong>
+          <p id="diag-hypothesis">-</p>
+        </div>
+        <div class="diagnostic-item">
+          <strong>Suggested Mitigation:</strong>
+          <p id="diag-mitigation">-</p>
+        </div>
+        <details class="diagnostic-raw">
+          <summary>View Prompt &amp; Telemetry Payload</summary>
+          <pre id="diag-payload"></pre>
+        </details>
+      </div>
+    </section>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>
