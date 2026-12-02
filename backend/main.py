@@ -1,15 +1,24 @@
 import time
-from fastapi import FastAPI, Query, HTTPException
-from fastapi.middleware.cors import CORSMiddleware
+from typing import Any
 
-from backend.monitoring import TelemetryStore
-from backend.circuit_breaker import CircuitBreaker, CircuitBreakerOpenException
-from backend.simulator import ServiceSimulator
-from backend.diagnostics import DiagnosticEngine
+from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+
+from backend.api.v1.routes import SIM_MODE_PATTERN
+from backend.api.v1.routes import router as v1_router
+from backend.monitoring import Incident
+from backend.registry import (
+    DuplicateServiceError,
+    InvalidServiceConfigError,
+    ServiceNotFoundError,
+)
+from backend.schemas import ProblemDetails
+from backend.services import control_plane
 
 app = FastAPI(
     title="AI-Assisted DevOps Timeout Cascade Platform",
-    version="1.0.0"
+    version="1.1.0",
 )
 
 app.add_middleware(
@@ -20,75 +29,80 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-telemetry = TelemetryStore(latency_threshold_ms=300.0, error_threshold_count=3)
-breaker = CircuitBreaker(failure_threshold=3, recovery_cooldown_seconds=3.0, name="order-service-breaker")
 
-async def fallback_response(*args, **kwargs):
-    return {
-        "status": "degraded",
-        "data": "Cached response (Circuit Breaker active)",
-        "circuit_open": True
-    }
+def _problem_response(status_code: int, title: str, detail: str, request: Request) -> JSONResponse:
+    payload = ProblemDetails(
+        title=title,
+        status=status_code,
+        detail=detail,
+        instance=str(request.url.path),
+    )
+    return JSONResponse(
+        status_code=status_code,
+        content=payload.model_dump(),
+        media_type="application/problem+json",
+    )
+
+
+@app.exception_handler(DuplicateServiceError)
+async def duplicate_service_handler(request: Request, exc: DuplicateServiceError) -> JSONResponse:
+    return _problem_response(409, "Service Already Exists", str(exc), request)
+
+
+@app.exception_handler(ServiceNotFoundError)
+async def service_not_found_handler(request: Request, exc: ServiceNotFoundError) -> JSONResponse:
+    return _problem_response(404, "Service Not Found", str(exc), request)
+
+
+@app.exception_handler(InvalidServiceConfigError)
+async def invalid_service_config_handler(
+    request: Request,
+    exc: InvalidServiceConfigError,
+) -> JSONResponse:
+    return _problem_response(422, "Invalid Service Configuration", str(exc), request)
+
+
+@app.exception_handler(HTTPException)
+async def http_exception_handler(request: Request, exc: HTTPException) -> JSONResponse:
+    return _problem_response(exc.status_code, "HTTP Error", str(exc.detail), request)
+
+
+app.include_router(v1_router)
+
+
+def reset_state() -> None:
+    """Reset in-memory control plane state (used by automated tests)."""
+    control_plane.reset()
+
 
 @app.get("/health")
-def health():
+def health() -> dict[str, Any]:
     return {"status": "ok", "timestamp": time.time()}
 
+
 @app.post("/simulate")
-async def run_simulation(mode: str = Query("healthy", pattern="^(healthy|slow|timeout|error)$")):
-    start = time.time()
-    status_code = 200
-    response_data = None
+async def run_simulation(
+    mode: str = Query("healthy", pattern=SIM_MODE_PATTERN),
+    service: str = Query("order-service"),
+) -> dict[str, Any]:
+    return await control_plane.simulate_service(service_name=service, mode=mode)
 
-    try:
-        response_data = await breaker.call(
-            ServiceSimulator.mock_call,
-            mode=mode,
-            fallback=fallback_response
-        )
-        if isinstance(response_data, dict) and response_data.get("circuit_open"):
-            status_code = 503
-    except CircuitBreakerOpenException:
-        status_code = 503
-        response_data = await fallback_response()
-    except (TimeoutError, HTTPException) as e:
-        status_code = 504 if isinstance(e, TimeoutError) else e.status_code
-        response_data = {"status": "error", "message": str(e)}
-    except Exception as e:
-        status_code = 500
-        response_data = {"status": "error", "message": str(e)}
-    finally:
-        duration_ms = (time.time() - start) * 1000.0
-        telemetry.record_request(
-            service="order-service",
-            endpoint="/simulate",
-            status_code=status_code,
-            duration_ms=duration_ms
-        )
-
-    return {
-        "duration_ms": round(duration_ms, 2),
-        "status_code": status_code,
-        "circuit_state": breaker.state.value,
-        "data": response_data
-    }
 
 @app.get("/metrics")
-def get_metrics():
-    return telemetry.get_metrics_summary()
+def get_metrics() -> dict[str, Any]:
+    return control_plane.get_metrics()
 
-@app.get("/incidents")
-def get_incidents():
-    return telemetry.get_incidents()
+
+@app.get("/incidents", response_model=list[Incident])
+def get_incidents() -> list[Incident]:
+    return control_plane.get_incidents()
+
 
 @app.get("/circuit-breaker")
-def get_circuit_state():
-    return breaker.get_status()
+def get_circuit_state(service: str = Query("order-service")) -> dict[str, Any]:
+    return control_plane.get_circuit_status(service_name=service)
+
 
 @app.post("/diagnostics/{incident_id}")
-def generate_diagnosis(incident_id: str):
-    incidents = [inc for inc in telemetry.get_incidents() if inc.incident_id == incident_id]
-    if not incidents:
-        raise HTTPException(status_code=404, detail=f"Incident {incident_id} not found")
-
-    return DiagnosticEngine.diagnose(incidents[0], telemetry.get_metrics_summary())
+def generate_diagnosis(incident_id: str) -> dict[str, Any]:
+    return control_plane.diagnose_incident(incident_id)

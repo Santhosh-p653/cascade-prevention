@@ -1,6 +1,9 @@
 import asyncio
+
 import pytest
+
 from backend.circuit_breaker import CircuitBreaker, CircuitState
+
 
 @pytest.mark.asyncio
 async def test_circuit_trips_to_open_on_threshold():
@@ -53,3 +56,25 @@ async def test_circuit_recovery_half_open_to_closed():
     result = await cb.call(success_task)
     assert result == "healthy_result"
     assert cb.state == CircuitState.CLOSED
+
+
+@pytest.mark.asyncio
+async def test_circuit_open_without_fallback_raises_and_half_open_failure_reopens():
+    from backend.circuit_breaker import CircuitBreakerOpenException
+
+    cb = CircuitBreaker(failure_threshold=1, recovery_cooldown_seconds=0.1)
+
+    async def fail_task():
+        raise RuntimeError("Down")
+
+    with pytest.raises(RuntimeError):
+        await cb.call(fail_task)
+    assert cb.state == CircuitState.OPEN
+
+    with pytest.raises(CircuitBreakerOpenException):
+        await cb.call(fail_task)
+
+    await asyncio.sleep(0.15)
+    with pytest.raises(RuntimeError):
+        await cb.call(fail_task)
+    assert cb.state == CircuitState.OPEN
